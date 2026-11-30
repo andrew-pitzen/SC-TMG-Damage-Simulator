@@ -136,7 +136,8 @@ def phase_offered(item: dict, ticked_phases) -> bool:
 def target_kind(tid: str) -> str:
     """Kind of an attack id: weapon ("w:..."), ability (ability attack "ab:..."), auto (auto-hit "auto:...")
     or impact."""
-    return {"w": "weapon", "ab": "ability"}.get(tid.split(":")[0], tid.split(":")[0])
+    k = tid.split(":")[0]
+    return {"w": "weapon", "ab": "ability", "ou": "auto"}.get(k, k)   # other unit's abilities act like auto-hits
 
 
 def reaches_attack(item: dict, tid: str, target_phase: dict) -> bool:
@@ -329,3 +330,48 @@ def option_effects(opt: dict, target_size: int) -> dict:
     if eff.pop("dmg_set_target_size", False):
         eff["dmg_set"] = max(1, int(target_size))
     return eff
+
+
+# --------------------------------------------------------------------------- #
+# Phases and the order things resolve in
+# --------------------------------------------------------------------------- #
+PHASES = ("movement", "ranged", "melee")
+PHASE_TITLE = {"movement": "Movement phase", "ranged": "Assault phase", "melee": "Combat phase"}
+_SLOT_POS = {"before": -1, "weapon": 0, "after": 1000, "end": 2000}
+
+
+def slot_phase(item_or_phase) -> str:
+    """The phase an ability / attack resolves in: movement, ranged or melee. Anything else ("any", missing)
+    resolves in the ranged phase."""
+    ph = item_or_phase if isinstance(item_or_phase, str) else (item_or_phase or {}).get("phase", "any")
+    return ph if ph in PHASES else "ranged"
+
+
+def pinned_slot(item: dict) -> str | None:
+    """"before" | "after" | "end" when the data pins the ability in its phase (key "pin", or the older
+    "end_of_phase": true = "end"), else None: the player can move it before / after the phase's weapons."""
+    if item.get("pin") in ("before", "after", "end"):
+        return item["pin"]
+    return "end" if item.get("end_of_phase") else None
+
+
+def ability_slot(item: dict, default: str = "after", chosen: str | None = None) -> str:
+    """Where an ability sits in its phase: "before" the weapons, "after" them, or "end". A pinned ability
+    (see pinned_slot) always stays where it is pinned; otherwise `chosen` (the player's pick), the item's
+    "timing" key (its starting position) or `default`."""
+    pin = pinned_slot(item)
+    if pin:
+        return pin
+    pick = chosen or item.get("timing") or default
+    return pick if pick in ("before", "after") else "after"
+
+
+def build_timeline(items, full: bool = False) -> list:
+    """Order events. items: [{"phase": movement|ranged|melee, "slot": weapon|before|after|end, "event": tuple}]
+    in the order they were collected (weapons in the player's chosen order). Sorted by phase, then slot
+    (abilities before the weapons, the weapons, abilities after them, abilities that must come last), keeping the
+    collected order inside each slot. Abilities therefore never fall between two weapons of a phase."""
+    # an item may carry an explicit "pos" (its place in the phase's list); otherwise its slot decides
+    order = sorted(range(len(items)), key=lambda i: (PHASES.index(slot_phase(items[i]["phase"])),
+                                                     items[i].get("pos", _SLOT_POS[items[i].get("slot", "weapon")]), i))
+    return [items[i] if full else items[i]["event"] for i in order]

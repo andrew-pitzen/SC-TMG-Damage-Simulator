@@ -49,6 +49,12 @@
       ]
     },
     "Firebat": {
+      "auto_hits": {
+        "label": "Incinerator Gauntlets",
+        "phase": "any",
+        "dice": 5,
+        "dmg": 1
+      },
       "tags": [
         "Armoured",
         "Biological",
@@ -790,7 +796,8 @@
         "label": "Seeker Missile",
         "phase": "ranged",
         "dice": 4,
-        "dmg": 2
+        "dmg": 2,
+        "pin": "after"
       },
       "ability_attacks": [
         {
@@ -801,6 +808,7 @@
           "dice": 6,
           "hit": 3,
           "dmg": 1,
+          "pin": "after",
           "keywords": [
             "Pinpoint"
           ],
@@ -1360,6 +1368,28 @@
           "hit": 4,
           "dmg": 1
         }
+      ],
+      "direct_damage": [
+        {
+          "label": "Psionic Storm (Non-Lethal)",
+          "phase": "movement",
+          "nonlethal": true,
+          "dmg": 1,
+          "note": "Blast template: BT = units under it. Roll BT+3 dice; each success deals damage straight to the unit (ignores Armour and Evade). NON-LETHAL damage: it stacks and kills nothing until real damage arrives after it. Movement phase.",
+          "blast": true,
+          "dice": 3,
+          "hit": 5
+        },
+        {
+          "label": "Psionic Storm (Lethal)",
+          "phase": "ranged",
+          "dmg": 1,
+          "note": "Blast template: BT = units under it. Roll BT+3 dice; each success deals damage straight to the unit (ignores Armour and Evade). Regular (lethal) damage.",
+          "blast": true,
+          "dice": 3,
+          "hit": 5,
+          "pin": "after"
+        }
       ]
     },
     "Immortal": {
@@ -1893,6 +1923,15 @@
           "surge_tags": [
             "Armoured"
           ]
+        },
+        {
+          "name": "Stomp",
+          "phase": "melee",
+          "rng": "E",
+          "target": "Ground",
+          "roa": 2,
+          "hit": 5,
+          "dmg": 1
         }
       ]
     },
@@ -1927,6 +1966,14 @@
       ]
     },
     "Tassadar": {
+      "direct_damage": [
+        {
+          "label": "Psi Lightning",
+          "phase": "ranged",
+          "dmg": 1,
+          "note": "Each Unit Within 2\" of one or more Friendly Force Wall tokens suffers 1 Damage."
+        }
+      ],
       "tags": [
         "Biological",
         "Psionic",
@@ -2006,6 +2053,28 @@
           "roa": 1,
           "hit": 4,
           "dmg": 1
+        }
+      ],
+      "direct_damage": [
+        {
+          "label": "Psionic Gale (Non-Lethal)",
+          "phase": "movement",
+          "nonlethal": true,
+          "dmg": 1,
+          "note": "Blast template: BT = units under it. Roll BT+3 dice; each success deals damage straight to the unit (ignores Armour and Evade). NON-LETHAL damage: it stacks and kills nothing until real damage arrives after it. Movement phase.",
+          "blast": true,
+          "dice": 3,
+          "hit": 4
+        },
+        {
+          "label": "Psionic Gale (Lethal)",
+          "phase": "ranged",
+          "dmg": 1,
+          "note": "Blast template: BT = units under it. Roll BT+3 dice; each success deals damage straight to the unit (ignores Armour and Evade). Regular (lethal) damage.",
+          "blast": true,
+          "dice": 3,
+          "hit": 4,
+          "pin": "after"
         }
       ]
     },
@@ -2265,6 +2334,18 @@
           "roa": 4,
           "hit": 3,
           "dmg": 1
+        }
+      ],
+      "direct_damage": [
+        {
+          "label": "Plague",
+          "phase": "ranged",
+          "nonlethal": true,
+          "dmg": 1,
+          "note": "Blast template: BT = units under it. Roll BT+2 dice; each success deals damage straight to the unit (ignores Armour and Evade). NON-LETHAL damage: it stacks and kills nothing until real damage arrives after it. Movement phase.",
+          "blast": true,
+          "dice": 2,
+          "hit": 5
         }
       ]
     },
@@ -2591,6 +2672,18 @@
           "phase": "any",
           "situational": true,
           "note": "Infested C-14 Rifle and Close Combat attacks gain Precision (2) when attacking an Infested unit or a unit within 6\" of a Source of Creep / Creep Tumor."
+        },
+        {
+          "name": "Plague Munitions",
+          "kind": "passive",
+          "side": "attack",
+          "effects": {},
+          "phase": "ranged",
+          "weapons": [
+            "Infested C-14 Rifle"
+          ],
+          "nonlethal_after": 1,
+          "note": "After the Infested C-14 Rifle attacks, if the attacked unit received damage, it suffers Non-Lethal Damage (1) after."
         }
       ]
     },
@@ -3083,10 +3176,11 @@
     },
     "Ravager": {
       "auto_hits": {
-        "label": "Bile",
+        "label": "Corrosive Bile",
         "phase": "any",
         "dice": 5,
-        "dmg": 1
+        "dmg": 1,
+        "pin": "after"
       },
       "impact": {
         "dice": 2,

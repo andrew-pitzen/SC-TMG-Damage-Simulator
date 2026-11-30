@@ -4,6 +4,7 @@ Run:  streamlit run app.py
 Unit stats, toggles, passives and upgrades live in units.json; tactical cards in cards.json.
 Both are plain JSON you can edit.
 """
+import contextlib
 import json
 from pathlib import Path
 
@@ -25,11 +26,16 @@ CUSTOM = "Custom (manual)"
 # Unit preselected when a faction is chosen. Edit these to change the defaults.
 # A faction (or unit name) that is missing, misspelled or not valid for that side falls back to the first unit.
 DEFAULTS = {
-    "attacker": {"Terran": "Marine", "Protoss": "Adept", "Zerg": "Zergling"},
+    "attacker": {"Terran": "Marine", "Protoss": "Zealot", "Zerg": "Zergling"},
     "defender": {"Terran": "Marine", "Protoss": "Zealot", "Zerg": "Zergling"},
 }
 
 st.set_page_config(page_title="StarCraft TMG Attack Simulator", layout="wide")
+# keep the little reorder arrows next to each other (rows that hold buttons get a tight gap and no minimum width)
+st.markdown("""<style>
+div[data-testid="stHorizontalBlock"]:has(button) { gap: 0.15rem; }
+div[data-testid="stHorizontalBlock"]:has(button) > div[data-testid="stColumn"] { min-width: 0; }
+</style>""", unsafe_allow_html=True)
 st.title("StarCraft TMG - Attack Simulator")
 st.caption(f"Monte Carlo: {N_SIMS:,} simulated attacks. Hit -> Surge -> Armour -> Evade -> Damage -> Casualties.")
 
@@ -47,8 +53,7 @@ def weapon_label(w):
         die = w["surge"] + (f"+{w['surge_plus']}" if w.get("surge_plus") else "")
         surge = f", S {die} ({'/'.join(w.get('surge_tags', []))})"
     kws = f", {', '.join(w['keywords'])}" if w.get("keywords") else ""
-    tag = "[MELEE]" if w["phase"] == "melee" else "[ranged]"
-    return f"{tag} {w['name']} - RoA {roa}, Hit {w['hit']}+, DMG {dmg}{surge}{kws}"
+    return f"{w['name']} - RoA {roa}, Hit {w['hit']}+, DMG {dmg}{surge}{kws}"
 
 
 def target_input(label, key, default, allow_null=False):
@@ -173,16 +178,18 @@ def configure_weapon(w, udata, a_unit, opt_prefix, a_state, target_size, target_
     return {"weapon": weapon, "effects": effects, "opts": opts}
 
 
-def impact_inputs(imp, udata, a_unit, models, a_state, target_size, target_tags, disabled=False):
+def impact_inputs(imp, udata, a_unit, models, a_state, target_size, target_tags, disabled=False, box=None):
     """Impact rolls for a close combat attack: a separate extra attack, rolled like one more weapon.
 
     Attacker keywords, cards and options never touch it; only defender effects with scope "all" do.
     `imp` is the unit's "impact" data. Returns (Weapon | None, ticked Impact upgrade options).
     """
     ik = f"a_imp_{a_unit}"
-    if not st.checkbox("Impact rolls (separate extra attack; ignores attacker keywords)", key=ik, disabled=disabled,
-                       help="Rolled like an additional weapon: only defender effects set to apply to all "
-                            "weapons (e.g. Tough, Dodge) affect it. Attacker cards, passives and keywords do not."):
+    with (box if box is not None else contextlib.nullcontext()):   # `box`: the row cell that also holds the reorder arrows
+        ticked = st.checkbox("Impact rolls (separate extra attack; ignores attacker keywords)", key=ik, disabled=disabled,
+                             help="Rolled like an additional weapon: only defender effects set to apply to all "
+                                  "weapons (e.g. Tough, Dodge) affect it. Attacker cards, passives and keywords do not.")
+    if not ticked:
         return None, []
     with st.container(border=True):
         if imp.get("verify"):
@@ -201,7 +208,7 @@ def impact_inputs(imp, udata, a_unit, models, a_state, target_size, target_tags,
     return Weapon(1, int(dice), hit, int(dmg), name="Impact"), opts
 
 
-def auto_hit_inputs(ah, a_unit):
+def auto_hit_inputs(ah, a_unit, box=None):
     """An ability that adds dice which hit automatically (no Hit roll), e.g. Zeratul's.
 
     Like Impact it is a separate extra attack: attacker cards and keywords never touch it, and only
@@ -209,9 +216,11 @@ def auto_hit_inputs(ah, a_unit):
     """
     label = ah.get("label", "Auto-hit attack")
     key = f"a_auto_{a_unit}_{label}"
-    if not st.checkbox(f"{label} (separate extra attack; every die hits)", key=key,
-                       help="Dice that hit automatically (no Hit roll). Rolled like an extra weapon: attacker cards "
-                            "and keywords do not affect it; defender cards can be assigned to it."):
+    with (box if box is not None else contextlib.nullcontext()):
+        ticked = st.checkbox(f"[Ability] {label} (separate extra attack; every die hits)", key=key,
+                             help="Dice that hit automatically (no Hit roll). Rolled like an extra weapon: attacker cards "
+                                  "and keywords do not affect it; defender cards can be assigned to it.")
+    if not ticked:
         return None
     with st.container(border=True):
         if ah.get("verify"):
@@ -222,7 +231,141 @@ def auto_hit_inputs(ah, a_unit):
     return Weapon(1, int(dice), 2, int(dmg), name=label, auto_hit=True)
 
 
-def ability_attack_inputs(ab, a_unit, models):
+def is_ability_key(k):
+    """Keys of the per-phase list: a weapon's name, "Impact", or an ability ("ab:..", "auto:..", "dd:..")."""
+    return k.split(":")[0] in ("ab", "auto", "dd")
+
+
+def move_item(key, name, step):
+    """Button callback: move one entry of a phase's list up (-1) or down (+1). A weapon swaps with the next weapon;
+    an ability swaps with the next ability, or jumps over the whole block of weapons (abilities never sit
+    between two weapons)."""
+    lst = list(st.session_state.get(key, []))
+    if name not in lst:
+        return
+    i = lst.index(name)
+    j = i + step
+    if not 0 <= j < len(lst):
+        return
+    if is_ability_key(name):
+        if is_ability_key(lst[j]):
+            lst[i], lst[j] = lst[j], lst[i]
+        else:
+            lst.pop(i)
+            k = i if step > 0 else i - 1
+            while 0 <= k < len(lst) and not is_ability_key(lst[k]):
+                k += step
+            lst.insert(k if step > 0 else k + 1, name)
+    elif name != "Impact" and lst[j] != "Impact" and not is_ability_key(lst[j]):   # Impact always stays last
+        lst[i], lst[j] = lst[j], lst[i]
+    st.session_state[key] = lst
+
+
+def ordered_names(key, default):
+    """The player's order of a phase's list. `default` is the starting order; entries that appear later are added
+    at their default end (abilities that start before the weapons go to the front)."""
+    cur = [n for n in st.session_state.get(key, []) if n in default]
+    if key not in st.session_state:
+        cur = list(default)
+    else:
+        for n in default:
+            if n not in cur:
+                if is_ability_key(n) and default.index(n) < next((k for k, m in enumerate(default) if not is_ability_key(m)), 0):
+                    cur.insert(0, n)
+                else:
+                    cur.append(n)
+    if "Impact" in cur:   # Impact is always listed at the bottom of the weapons
+        cur.remove("Impact")
+        last_w = max([i for i, m in enumerate(cur) if not is_ability_key(m)], default=-1)
+        cur.insert(last_w + 1, "Impact")
+    st.session_state[key] = cur
+    return cur
+
+
+def flip_slot(key):
+    """Button callback: move an ability from after the weapons of its phase to before them, or back."""
+    st.session_state[key] = "before" if st.session_state.get(key) == "after" else "after"
+
+
+def timing_pick(item, key, default="after"):
+    """Where an ability resolves inside its phase: before or after the weapons (never between them).
+
+    By default an ability can be moved with one arrow button. An ability pinned in the data ("pin": "before" |
+    "after" | "end", or the older "end_of_phase": true) has no control at all. Returns "before" | "after" | "end".
+    """
+    pin = rules.pinned_slot(item)
+    if pin:
+        return pin
+    title = rules.PHASE_TITLE[rules.slot_phase(item)].lower()
+    cur = st.session_state.get(key) or item.get("timing", default)
+    cur = cur if cur in ("before", "after") else "after"
+    st.session_state[key] = cur
+    row = st.columns([1, 15])
+    row[0].button("▲" if cur == "after" else "▼", key=f"{key}_flip", on_click=flip_slot, args=(key,),
+                  help=f"Resolves {cur} the weapons of the {title}. Click to move it {'before' if cur == 'after' else 'after'} them.")
+    row[1].caption(f"Resolves {cur} the weapons of the {title}")
+    return cur
+
+
+def other_ability_inputs(faction):
+    """Abilities of OTHER units (e.g. Psionic Storm, Corrosive Bile) selectable for any unit of the faction.
+
+    Returns a list of dicts {"name", "mode", "phase", "slot", ...}. mode "dice": "weapons" = [(target id
+    "ou:<name>#<i>", Weapon)], one auto-hit group per copy (each can get its own defender cards, the whole ability
+    shares one custom defender box). mode "direct" / "nonlethal": "amount" = flat damage with no dice.
+    """
+    pool = {n: c for n, c in CARDS.get("other_abilities", {}).items()
+            if faction == CUSTOM or c.get("faction", "Generic") in (faction, "Generic")}
+    if not pool:
+        return []
+    picked = st.multiselect("Other unit's abilities", list(pool), key=f"ou_{faction}",
+                            format_func=lambda n: f"[Ability] {n} ({rules.slot_phase(pool[n])} phase)",
+                            help="Abilities of other units in your army (e.g. Psionic Storm, Bile). Each copy is a separate "
+                                 "group of dice or damage; defender cards can be assigned to each group of dice. [all weapons] "
+                                 "defender buffs affect every copy. Edit 'other_abilities' in cards.json to change them.")
+    out = []
+    for name in picked:
+        ab = pool[name]
+        phase = rules.slot_phase(ab)
+        with st.container(border=True):
+            st.caption(f"{name}: {ab.get('note', '')}")
+            if ab.get("verify"):
+                st.caption(f"Check the numbers: {ab['verify']}")
+            if ab.get("mode") and ab.get("dice") is not None:   # rolled damage (Psionic Storm): BT + base dice
+                c1, c2, c3, c4 = st.columns(4)
+                n = c1.number_input("How many", 1, 10, 1, key=f"ou_{name}_n")
+                bt = c2.number_input("BT: units under it", 0, 30, 1, key=f"ou_{name}_bt") if ab.get("blast") else 0
+                hit = c3.selectbox("Success on", [2, 3, 4, 5, 6], index=[2, 3, 4, 5, 6].index(int(ab.get("hit", 4))),
+                                   key=f"ou_{name}_hit", format_func=lambda v: f"{v}+")
+                dmg = c4.number_input("DMG per success", 0, 20, int(ab.get("dmg", 1)), key=f"ou_{name}_rdmg")
+                dice = int(ab["dice"]) + int(bt)
+                st.caption(f"Each rolls {dice} dice (base {int(ab['dice'])} + BT {int(bt)}).")
+                slot = timing_pick(ab, f"ou_{name}_tm")
+                if dice and int(dmg):
+                    out.append({"name": name, "mode": ab["mode"], "phase": phase, "slot": slot,
+                                "rolls": [(dice, int(hit), int(dmg))] * int(n)})
+                continue
+            if ab.get("mode"):   # flat damage, no dice
+                c1, c2 = st.columns(2)
+                n = c1.number_input("How many", 1, 10, 1, key=f"ou_{name}_n")
+                dmg = c2.number_input("Damage each", 0, 100, int(ab.get("damage", 1)), key=f"ou_{name}_flat")
+                slot = timing_pick(ab, f"ou_{name}_tm")
+                if int(n) * int(dmg):
+                    out.append({"name": name, "mode": ab["mode"], "phase": phase, "slot": slot, "amount": int(n) * int(dmg)})
+                continue
+            c1, c2, c3 = st.columns(3)
+            n = c1.number_input("How many", 1, 10, 1, key=f"ou_{name}_n")
+            dice = c2.number_input("Dice each", 0, 60, int(ab.get("dice", 1)), key=f"ou_{name}_dice")
+            dmg = c3.number_input("DMG", 0, 20, int(ab.get("dmg", 1)), key=f"ou_{name}_dmg")
+            slot = timing_pick(ab, f"ou_{name}_tm")
+        if int(dice) > 0:
+            out.append({"name": name, "mode": "dice", "phase": phase, "slot": slot,
+                        "weapons": [(f"ou:{name}#{i}", Weapon(1, int(dice), 2, int(dmg), name=f"{name} #{i}", auto_hit=True))
+                                    for i in range(1, int(n) + 1)]})
+    return out
+
+
+def ability_attack_inputs(ab, a_unit, models, box=None):
     """An ability that rolls to hit like a weapon (e.g. a special attack with its own RoA / Hit / DMG).
 
     Unlike Impact it counts as a gun: attacker cards, [all weapons] effects and its own custom box affect
@@ -231,9 +374,11 @@ def ability_attack_inputs(ab, a_unit, models):
     """
     label = ab.get("label", "Ability attack")
     key = f"a_abatk_{a_unit}_{label}"
-    if not st.checkbox(f"{label} (ability attack: rolls to hit, counts as a weapon)", key=key,
-                       help=ab.get("note", "Rolled like an extra weapon. Attacker cards, [all weapons] effects and "
-                                           "defender cards can be assigned to it.")):
+    with (box if box is not None else contextlib.nullcontext()):
+        ticked = st.checkbox(f"[Ability] {label} (ability attack: rolls to hit, counts as a weapon)", key=key,
+                             help=ab.get("note", "Rolled like an extra weapon. Attacker cards, [all weapons] effects and "
+                                                 "defender cards can be assigned to it."))
+    if not ticked:
         return None
     with st.container(border=True):
         if ab.get("verify"):
@@ -339,6 +484,10 @@ def is_exempt(w):
     return bool(rules.find_keyword(kws, "sidearm") or rules.find_keyword(kws, "specialist"))
 
 
+def is_sidearm(w):
+    return bool(rules.find_keyword(w.get("keywords", []), "sidearm"))
+
+
 def group_locked(key, group):
     """True when another attack of the same group (one ranged weapon-or-Impact, or one melee weapon) is ticked."""
     if st.session_state.get(key, False):
@@ -417,7 +566,10 @@ with left:
     impact_weapon = None     # Impact rolls, resolved as a separate extra attack
     ab_attacks = []          # [(target id, Weapon)] ability attacks that roll to hit and count as guns
     auto_weapons = []        # [(target id, Weapon)] auto-hit abilities (e.g. Zeratul), each a separate extra attack
-    direct_abilities = []    # [(label, damage)] automatic damage abilities (no dice at all)
+    flat_events = []         # [{label, amount, kind: direct | nonlethal, phase, slot}] damage with no dice
+    ability_slot_of = {}     # {attack id: before | after | end}: where an ability resolves in its phase
+    weapon_seq = {p: [] for p in rules.PHASES}   # attack ids of the ticked weapons, in the order they fire
+    phase_box = {}           # {phase: container} where that phase's abilities are drawn
     target_phase = {}        # {attack id: "ranged" | "melee" | "any"}: cards and options are matched per attack
 
     if a_faction != CUSTOM:
@@ -429,7 +581,8 @@ with left:
 
         # WEAPONS: tick every weapon used in this attack (none ticked = abilities only). None by default.
         all_w = [w for w in udata["weapons"] if rules.toggles_match(w.get("requires"), a_state)]
-        st.markdown("**Weapons** (tick each weapon used; tick none for an abilities-only action)")
+        st.caption("Weapons are listed by phase: tick each weapon used (none ticked = abilities only) and use the "
+                   "arrows to set the order they are fired in.")
         wkey = lambda w: f"a_wsel_{a_unit}_{w['name']}"
         ranged_w = [w for w in all_w if w["phase"] == "ranged"]
         melee_w = [w for w in all_w if w["phase"] != "ranged"]
@@ -438,24 +591,87 @@ with left:
         # Sidearm / Specialist weapons are exempt (never grayed, never graying others).
         ranged_group = [wkey(w) for w in ranged_w if not is_exempt(w)] + ([impact_key] if udata.get("impact") else [])
         melee_group = [wkey(w) for w in melee_w if not is_exempt(w)]
+        impact_phase = rules.slot_phase(rules.IMPACT_PHASE)
+        weapons_by_phase = {"movement": [], "ranged": ranged_w, "melee": melee_w}
+        group_of = {"movement": [], "ranged": ranged_group, "melee": melee_group}
+        # a phase is only shown when the unit has something in it
+        has = {p: bool(weapons_by_phase[p]) for p in rules.PHASES}
+        if udata.get("impact"):
+            has[impact_phase] = True
+        for items_ in (rules.ability_attack_list(udata), rules.auto_hit_list(udata), rules.direct_damage_list(udata)):
+            for it_ in items_:
+                has[rules.slot_phase(it_)] = True
 
-        def weapon_list(ws, group):
-            for w in ws:
-                locked = not is_exempt(w) and group_locked(wkey(w), group)
-                if st.checkbox(weapon_label(w), value=False, key=wkey(w), disabled=locked):
+        ab_items = {}   # {list key: (kind, ability data)}: this unit's abilities, drawn later into their slot
+        for ab_ in rules.ability_attack_list(udata):
+            ab_items[f"ab:{ab_.get('label', 'Ability attack')}"] = ("ab", ab_)
+        for ab_ in rules.auto_hit_list(udata):
+            ab_items[f"auto:{ab_.get('label', 'Auto-hit attack')}"] = ("auto", ab_)
+        for ab_ in rules.direct_damage_list(udata):
+            ab_items[f"dd:{ab_.get('label', 'Direct damage')}"] = ("dd", ab_)
+        ab_slot = {}       # {list key: container the ability is drawn in}
+        ab_move = {}       # {list key: (order key, order list)} for abilities that can be moved
+        phase_final = {}   # {phase: keys top to bottom} (the order things resolve in)
+
+        for ph in rules.PHASES:
+            if not has[ph]:
+                continue
+            st.markdown(f"**{rules.PHASE_TITLE[ph]}**")
+            by_name = {w["name"]: w for w in weapons_by_phase[ph]}
+            wnames = list(by_name) + (["Impact"] if udata.get("impact") and ph == impact_phase else [])
+            mine = {k: it for k, (kind, it) in ab_items.items() if rules.slot_phase(it) == ph}
+            pins = {k: rules.pinned_slot(it) for k, it in mine.items()}
+            movable = [k for k in mine if not pins[k]]
+            dflt = lambda k: mine[k].get("timing", "before" if k.startswith("dd:") else "after")
+            default = [k for k in movable if dflt(k) == "before"] + wnames + [k for k in movable if dflt(k) != "before"]
+            okey = f"a_order_{a_unit}_{ph}"
+            order = ordered_names(okey, default)
+            top = [k for k in mine if pins[k] == "before"]
+            bottom = [k for k in mine if pins[k] == "after"] + [k for k in mine if pins[k] == "end"]
+            phase_final[ph] = top + order + bottom
+            w_pos = [i for i, n in enumerate(order) if not is_ability_key(n) and n != "Impact"]
+            for k in top + order + bottom:
+                pos = order.index(k) if k in order else None
+                can_move = pos is not None and len(order) > 1   # weapons show (grayed) arrows too, so the rows line up
+                if is_ability_key(k):
+                    can_up = can_move and pos > 0
+                    can_dn = can_move and pos < len(order) - 1
+                else:
+                    can_up = can_move and k != "Impact" and pos > w_pos[0]
+                    can_dn = can_move and k != "Impact" and pos < w_pos[-1]
+                outer = st.container() if is_ability_key(k) else contextlib.nullcontext()   # an ability's details go in here
+                with outer:
+                    row = [None, None, st.container()]
+                    if can_move:
+                        row = st.columns([1, 1, 14])
+                        row[0].button("▲", key=f"{okey}_{k}_up", on_click=move_item, args=(okey, k, -1), disabled=not can_up)
+                        row[1].button("▼", key=f"{okey}_{k}_dn", on_click=move_item, args=(okey, k, 1), disabled=not can_dn)
+                if is_ability_key(k):
+                    ab_slot[k] = (outer, row[2])
+                    continue
+                if k == "Impact":
+                    models_ref = entries[0]["weapon"].models if entries else udata["models_default"]
+                    impact_weapon, imp_opts = impact_inputs(udata["impact"], udata, a_unit, models_ref, a_state, d_size, d_tags,
+                                                            disabled=group_locked(impact_key, group_of[ph]) or (
+                                                                not st.session_state.get(impact_key, False)
+                                                                and any(st.session_state.get(wkey(x), False) for x in all_w if is_sidearm(x))),
+                                                            box=row[2])
+                    a_opts += imp_opts
+                    if impact_weapon is not None and impact_weapon.roa > 0:
+                        weapon_seq[ph].append("impact")
+                    continue
+                w = by_name[k]
+                locked = (not is_exempt(w) and group_locked(wkey(w), group_of[ph])) or (
+                    is_sidearm(w) and not st.session_state.get(wkey(w), False) and st.session_state.get(impact_key, False))
+                with row[2]:
+                    ticked = st.checkbox(weapon_label(w), value=False, key=wkey(w), disabled=locked)
+                if ticked:
                     with st.container(border=True):
                         cfg = configure_weapon(w, udata, a_unit, f"a_{a_unit}_w_{w['name']}", a_state, d_size, d_tags)
                     cfg.update(id=f"w:{w['name']}", phase=w["phase"])
                     entries.append(cfg)
                     a_opts.extend(cfg["opts"])
-
-        weapon_list(ranged_w, ranged_group)
-        if udata.get("impact"):   # Impact sits between the ranged and the melee weapons and is always offered
-            models_ref = entries[0]["weapon"].models if entries else udata["models_default"]
-            impact_weapon, imp_opts = impact_inputs(udata["impact"], udata, a_unit, models_ref, a_state, d_size, d_tags,
-                                                    disabled=group_locked(impact_key, ranged_group))
-            a_opts += imp_opts
-        weapon_list(melee_w, melee_group)
+                    weapon_seq[ph].append(cfg["id"])
     else:
         c1, c2 = st.columns(2)
         # the custom weapon and Impact are both "ranged" when its type is ranged: only one of them at a time
@@ -492,6 +708,7 @@ with left:
                                    help="The attack can destroy at most X models; excess damage is ignored.")
             weapon = Weapon(models, roa, hit, dmg, surge_die, surge_plus, surge_tags, pierce_x, pierce_tag,
                             w_prec, w_crit, w_ae, concentrated_fire=w_cf, name="Custom weapon")
+            weapon_seq[c_phase].append("w:Custom weapon")
             entries.append({"weapon": weapon, "opts": [], "id": "w:Custom weapon", "phase": c_phase,
                             "effects": ([{"hit_mod": -1}] if long_range else [])
                                        + ([{"bonus_dice_per_model": burst_dice}] if burst_fire else [])})
@@ -510,29 +727,56 @@ with left:
             heading="Unit abilities that apply to every weapon") if entries else []
         a_opts += a_all_opts
         models_ref = entries[0]["weapon"].models if entries else udata["models_default"]
-        for ab in rules.ability_attack_list(udata):
-            if offered(ab):
-                abw = ability_attack_inputs(ab, a_unit, models_ref)
+        for k_, (kind_, it_) in ab_items.items():
+            if not offered(it_):
+                continue
+            ph_ = rules.slot_phase(it_)
+            # the arrows (if the ability can be moved) sit in the row with its tick box, like a weapon's
+            slot_, cell_ = ab_slot[k_]
+            if kind_ == "ab":
+                with slot_:
+                    abw = ability_attack_inputs(it_, a_unit, models_ref, box=cell_)
                 if abw is not None and abw.roa > 0:
                     ab_attacks.append((f"ab:{abw.name}", abw))
-                    target_phase[f"ab:{abw.name}"] = ab.get("phase", "any")
-        for ah in rules.auto_hit_list(udata):
-            if offered(ah):
-                aw = auto_hit_inputs(ah, a_unit)
+                    target_phase[f"ab:{abw.name}"] = it_.get("phase", "any")
+            elif kind_ == "auto":
+                with slot_:
+                    aw = auto_hit_inputs(it_, a_unit, box=cell_)
                 if aw is not None and aw.roa > 0:
                     auto_weapons.append((f"auto:{aw.name}", aw))
-                    target_phase[f"auto:{aw.name}"] = ah.get("phase", "any")
-        for dd in rules.direct_damage_list(udata):
-            if offered(dd):
-                dlabel = dd.get("label", "Direct damage")
-                if st.checkbox(f"{dlabel} (direct damage: no dice, no Armour or Evade)", key=f"a_dd_{a_unit}_{dlabel}",
-                               help=dd.get("note", "Damage dealt straight to the unit. Defender dice, Total damage reduction "
-                                                   "and Concentrated Fire do not apply.")):
+                    target_phase[f"auto:{aw.name}"] = it_.get("phase", "any")
+            else:
+                dlabel = it_.get("label", "Direct damage")
+                with slot_, cell_:
+                    nl_ = bool(it_.get("nonlethal"))
+                    rolled_ = it_.get("dice") is not None
+                    on_ = st.checkbox(f"[Ability] {dlabel} " + (
+                                      ("(rolled: successes deal NON-LETHAL damage; stacks until real damage arrives after it)" if rolled_
+                                       else "(NON-LETHAL damage: no dice; stacks until real damage arrives after it)") if nl_
+                                      else ("(rolled: successes deal damage, no Armour or Evade)" if rolled_
+                                            else "(direct damage: no dice, no Armour or Evade; Total damage reduction still applies)")),
+                                      key=f"a_dd_{a_unit}_{dlabel}",
+                                      help=it_.get("note", "Damage dealt straight to the unit. Defender dice and "
+                                                           "Concentrated Fire do not apply, but Total damage reduction does."))
+                if on_:
+                  with slot_:
                     with st.container(border=True):
-                        if dd.get("verify"):
-                            st.caption(f"Check the numbers: {dd['verify']}")
-                        dval = st.number_input("Direct damage", 0, 100, int(dd.get("dmg", 1)), key=f"a_dd_{a_unit}_{dlabel}_dmg")
-                    direct_abilities.append((dlabel, int(dval)))
+                        if it_.get("verify"):
+                            st.caption(f"Check the numbers: {it_['verify']}")
+                        if it_.get("dice") is not None:   # rolled (Psionic Storm): BT + base dice, successes deal damage
+                            r1, r2, r3 = st.columns(3)
+                            bt_ = r1.number_input("BT: units under the template", 0, 30, 1, key=f"a_dd_{a_unit}_{dlabel}_bt") if it_.get("blast") else 0
+                            hit_ = r2.selectbox("Success on", [2, 3, 4, 5, 6], index=[2, 3, 4, 5, 6].index(int(it_.get("hit", 4))),
+                                                key=f"a_dd_{a_unit}_{dlabel}_hit", format_func=lambda v: f"{v}+")
+                            dmg_ = r3.number_input("DMG per success", 0, 20, int(it_.get("dmg", 1)), key=f"a_dd_{a_unit}_{dlabel}_dmg")
+                            dice_ = int(it_["dice"]) + int(bt_)
+                            st.caption(f"Rolls {dice_} dice (base {int(it_['dice'])} + BT {int(bt_)}).")
+                            flat_events.append({"label": dlabel, "amount": 0, "roll": (dice_, int(hit_), int(dmg_)),
+                                                "kind": "nonlethal" if nl_ else "direct", "phase": ph_, "key": k_})
+                            continue
+                        dval = st.number_input("Direct damage", 0, 100, int(it_.get("dmg", 1)), key=f"a_dd_{a_unit}_{dlabel}_dmg")
+                    flat_events.append({"label": dlabel, "amount": int(dval), "kind": "nonlethal" if nl_ else "direct",
+                                        "phase": ph_, "key": k_})
     else:   # Impact is always offered
         if st.checkbox("Impact rolls (separate extra attack; ignores attacker keywords)", key="a_imp_custom",
                        disabled=bool(entries) and entries[0]["phase"] == "ranged"):
@@ -546,9 +790,9 @@ with left:
     if a_faction == CUSTOM:
         cdd = st.number_input("Direct damage (automatic, no dice)", 0, 100, 0, key="a_dd_custom",
                               help="Damage dealt straight to the unit by an ability: no Hit, Armour or Evade roll, "
-                                   "not reduced by Total damage reduction.")
+                                   "reduced by Total damage reduction.")
         if cdd:
-            direct_abilities.append(("Direct damage", int(cdd)))
+            flat_events.append({"label": "Direct damage", "amount": int(cdd), "kind": "direct", "phase": "ranged", "slot": "before"})
 
     # The attacks in this pool: each ticked weapon, ability attacks, Impact rolls and auto-hit abilities.
     entry_ids = [e["id"] for e in entries]
@@ -561,6 +805,20 @@ with left:
     target_labels.update({tid: f"{w.name} (ability attack)" for tid, w in ab_attacks})
     target_labels.update({tid: f"{w.name} (separate attack)" for tid, w in auto_weapons})
     target_labels.update({e["id"]: f"{e['weapon'].name} [{e['phase']}]" for e in entries})
+
+    ou_items = other_ability_inputs(a_faction)
+    ou_groups = [(it["name"], it["weapons"]) for it in ou_items if it["mode"] == "dice"]
+    ou_weapons = [x for _, ws_ in ou_groups for x in ws_]
+    ou_slot_of = {tid: (it["phase"], it["slot"]) for it in ou_items if it["mode"] == "dice" for tid, _ in it["weapons"]}
+    flat_events += [{"label": it["name"], "amount": it["amount"], "kind": it["mode"], "phase": it["phase"], "slot": it["slot"]}
+                    for it in ou_items if it["mode"] != "dice" and "amount" in it]
+    flat_events += [{"label": f"{it['name']}" + (f" #{i}" if len(it["rolls"]) > 1 else ""), "amount": 0, "roll": rl,
+                     "kind": it["mode"], "phase": it["phase"], "slot": it["slot"]}
+                    for it in ou_items if "rolls" in it for i, rl in enumerate(it["rolls"], 1)]
+    for tid, w in ou_weapons:
+        target_phase[tid] = CARDS["other_abilities"][w.name.rsplit(" #", 1)[0]].get("phase", "any")
+    def_target_ids += [tid for tid, _ in ou_weapons]
+    target_labels.update({tid: f"{w.name} (other unit's ability)" for tid, w in ou_weapons})
 
     st.markdown("**Tactical cards / other buffs**")
     atk_cards = st.multiselect("Attacker buffs", cards_for("attacker", a_faction), key=f"a_cards_{a_faction}",
@@ -604,18 +862,24 @@ with def_card_box:
 
 # One custom defender box per attack, like the attacker's boxes. Extra Shield and Total damage reduction
 # sit in the first box but cover the whole attack (with no attacks at all there is one box for just those).
-custom_defs = {}
+custom_defs = {}       # box key -> effects
+box_ids = {}           # box key -> the attack ids that box covers (all copies of an other-unit ability share one box)
+ou_by_name = {name: [t for t, _ in ws_] for name, ws_ in ou_groups}
+ou_ids_all = {t for ids in ou_by_name.values() for t in ids}
+boxes = [(t, target_labels[t], [t]) for t in def_target_ids if t not in ou_ids_all]
+boxes += [(f"ou:{n}", f"{n} (all {len(ids)} copies)" if len(ids) > 1 else n, ids) for n, ids in ou_by_name.items()]
 with def_custom_box:
-    for tid in def_target_ids:
-        if len(def_target_ids) == 1:
+    for bi, (bkey, blabel, ids) in enumerate(boxes):
+        if len(boxes) == 1:
             title, note = "Custom defender modifiers", "Applies to this attack."
         else:
-            title = f"Custom Defender Modifiers - {target_labels[tid]}"
-            note = f"Applies only to the rolls of: {target_labels[tid]}."
-        if tid == def_target_ids[0]:
+            title = f"Custom Defender Modifiers - {blabel}"
+            note = f"Applies only to the rolls of: {blabel}."
+        if bi == 0:
             note += " Extra Shield and Total damage reduction always apply to the whole attack."
-        custom_defs[tid] = custom_defend_box(title, f"cd_{a_unit}_{tid}", note, whole_attack=(tid == def_target_ids[0]))
-    if not def_target_ids:
+        custom_defs[bkey] = custom_defend_box(title, f"cd_{a_unit}_{bkey}", note, whole_attack=(bi == 0))
+        box_ids[bkey] = ids
+    if not boxes:
         custom_whole = custom_defend_box("Custom defender modifiers", f"cd_{a_unit}_none",
                                          "No attack is rolled; Extra Shield and Total damage reduction still apply to the damage.",
                                          whole_attack=True)
@@ -658,6 +922,15 @@ def attacker_fx(tid):
     return fx + [rules.option_effects(o, d_size) for o in a_all_opts if rules.phase_ok(o, ph)]
 
 
+def attacker_fx_all(tid):
+    """Only the [all weapons] attacker cards / options (an other-unit ability never takes first-weapon cards)."""
+    ph = target_phase[tid]
+    fx = [CARDS["attacker"][c]["effects"] for c in own_atk_cards
+          if rules.phase_ok(CARDS["attacker"][c], ph) and rules.is_all_scope(CARDS["attacker"][c])
+          and not rules.card_targets(CARDS["attacker"][c])]
+    return fx + [rules.option_effects(o, d_size) for o in a_all_opts if rules.phase_ok(o, ph)]
+
+
 attack_mods = [combine(e["effects"] + attacker_fx(e["id"]) + debuff_fx(e["id"]) + [custom_atk[e["id"]]], AttackMods)
                for e in entries]
 ab_mods = {tid: combine(attacker_fx(tid) + debuff_fx(tid) + [custom_ab[tid]], AttackMods) for tid, _ in ab_attacks}
@@ -673,7 +946,7 @@ def_items = rules.phase_filtered_items(
         CARDS["attacker"][c]) for c in atk_debuffs],
     def_target_ids, target_phase)
 # each custom box applies to its own attack (its Extra Shield / Total reduction stay attack-wide)
-def_items += [("first", custom_defs[t], [t]) for t in def_target_ids]
+def_items += [("first", custom_defs[b], box_ids[b]) for b in custom_defs]
 if not def_target_ids:
     def_items.append(("first", custom_whole, []))
 def_mods, def_by_target = rules.defend_mods_by_target(def_items, def_target_ids)
@@ -694,17 +967,63 @@ auto_idx = set()
 for tid, aw in auto_weapons:
     auto_idx.add(len(attacks))
     attacks.append((aw, combine(debuff_fx(tid), AttackMods), def_by_target[tid]))
+# Other units' abilities: each copy is its own group of auto-hit dice. Attacker [all weapons] buffs and the
+# defender's debuffs reach every copy; they roll no Hit dice so Hit modifiers do nothing.
+for tid, aw in ou_weapons:
+    auto_idx.add(len(attacks))
+    attacks.append((aw, combine(attacker_fx_all(tid) + debuff_fx(tid), AttackMods), def_by_target[tid]))
 
-direct_total = sum(v for _, v in direct_abilities)
+direct_total = sum(f["amount"] for f in flat_events if f["kind"] == "direct")
+nonlethal_total = sum(f["amount"] for f in flat_events if f["kind"] == "nonlethal")
+plague = [(e["id"], e["weapon"].name, o["nonlethal_after"]) for e in entries for o in e["opts"] if o.get("nonlethal_after")]
 no_attacks = not attacks
 if no_attacks:   # only direct damage (or nothing): roll no dice at all
     attacks = [(Weapon(1, 0, 2, 0, name="(no weapon attack)"), None)]
-res = simulate_attacks(attacks, defender, def_mods, n=N_SIMS, seed=seed, direct_damage=direct_total)
+
+# The order everything resolves in: phase by phase (movement, ranged, close combat); inside a phase the abilities
+# set to go before the weapons, the weapons in the order the player gave, the abilities that go after them, and
+# last those that must end the phase. Non-lethal damage becomes real when later damage arrives.
+idx_of = {} if no_attacks else {tid: i for i, tid in enumerate(def_target_ids)}
+tl = []
+for ph in rules.PHASES:
+    for tid in weapon_seq[ph]:
+        if tid in idx_of:
+            tl.append({"phase": ph, "slot": "weapon", "key": tid, "event": ("attack", idx_of[tid]),
+                       "label": target_labels[tid].split(" [")[0].split(" (")[0]})
+            for o_ in [o for e_ in entries if e_["id"] == tid for o in e_["opts"] if o.get("nonlethal_after")]:
+                tl.append({"phase": ph, "slot": "weapon", "key": tid, "event": ("nonlethal_if", idx_of[tid], o_["nonlethal_after"]),
+                           "label": f"{o_['name']} (non-lethal {o_['nonlethal_after']})"})
+if "impact" in idx_of and not any("impact" in s_ for s_ in weapon_seq.values()):   # the Custom unit's Impact
+    tl.append({"phase": "ranged", "slot": "weapon", "key": "impact", "event": ("attack", idx_of["impact"]), "label": "Impact rolls"})
+for tid in [t for t, _ in ab_attacks] + [t for t, _ in auto_weapons]:
+    tl.append({"phase": rules.slot_phase(target_phase[tid]), "key": tid,
+               "event": ("attack", idx_of[tid]), "label": target_labels[tid].split(" (")[0]})
+for tid, w_ in ou_weapons:
+    ph_, sl_ = ou_slot_of[tid]
+    tl.append({"phase": ph_, "slot": sl_, "event": ("attack", idx_of[tid]), "label": w_.name})
+for f in flat_events:
+    kind_ = "non-lethal " if f["kind"] == "nonlethal" else "direct "
+    if f.get("roll"):
+        d_, h_, m_ = f["roll"]
+        tl.append({"phase": f["phase"], "slot": f.get("slot", "after"), "key": f.get("key"), "event": (f["kind"] + "_roll", d_, h_, m_),
+                   "label": f"{f['label']} ({kind_}roll: {d_} dice, {h_}+, DMG {m_})"})
+    else:
+        tl.append({"phase": f["phase"], "slot": f.get("slot", "after"), "key": f.get("key"), "event": (f["kind"], f["amount"]),
+                   "label": f"{f['label']} ({kind_}{f['amount']})"})
+# a unit's own entries carry their place in the phase's list (weapon tid "w:X" -> "X", "impact" -> "Impact")
+for t_ in tl:
+    final_ = phase_final.get(t_["phase"], []) if a_faction != CUSTOM else []
+    k_ = t_.get("key") or ""
+    k_ = {"impact": "Impact"}.get(k_, k_[2:] if k_.startswith("w:") else k_)
+    if k_ in final_:
+        t_["pos"] = final_.index(k_)
+tl_sorted = rules.build_timeline(tl, full=True)
+res = simulate_attacks(attacks, defender, def_mods, n=N_SIMS, seed=seed, events=[t["event"] for t in tl_sorted])
 meta = res["meta"]
 
 if atk_skipped or def_skipped or d_opts_skipped:
     st.info("Ignored (wrong attack type or unit Size for the ticked attacks): " + ", ".join(atk_skipped + def_skipped + d_opts_skipped))
-if no_attacks and not direct_total:
+if no_attacks and not direct_total and not nonlethal_total and not any(f.get("roll") for f in flat_events):
     st.warning("No attack is selected: tick a weapon or an ability to roll something.")
 
 st.divider()
@@ -734,8 +1053,20 @@ for i, m in enumerate([] if no_attacks else meta["weapons"]):
         f"Surge **{m['surge_die']}** - Damage per die **{m['per_die_damage']}**"
         + (f" - Keywords: {', '.join(kw)}" if kw else ""))
 if direct_total:
-    st.caption("Direct damage (no dice, ignores Armour, Evade and Total damage reduction): "
-               + ", ".join(f"{n} **{v}**" for n, v in direct_abilities) + f" = **{direct_total}**")
+    st.caption("Direct damage (no dice, ignores Armour and Evade; Total damage reduction still applies): "
+               + ", ".join(f"{f['label']} **{f['amount']}**" for f in flat_events if f["kind"] == "direct") + f" = **{direct_total}**")
+if nonlethal_total or plague:
+    st.caption("Non-lethal damage (stacks on the unit, kills nothing until real damage arrives after it): "
+               + ", ".join([f"{f['label']} **{f['amount']}**" for f in flat_events if f["kind"] == "nonlethal"]
+                           + [f"{n_} (only if it did damage) **{v}**" for _, n_, v in plague]))
+rolled_ = [f for f in flat_events if f.get("roll")]
+if rolled_:
+    st.caption("Rolled damage (each success deals its damage straight to the unit, no Armour or Evade; "
+               "Total damage reduction still applies): " + ", ".join(
+                   f"{f['label']} ({'non-lethal' if f['kind'] == 'nonlethal' else 'lethal'}) {f['roll'][0]} dice, {f['roll'][1]}+, DMG {f['roll'][2]}"
+                   for f in rolled_))
+if len(tl_sorted) > 1:
+    st.caption("Order resolved: " + " → ".join(t["label"] for t in tl_sorted))
 st.caption(f"First model HP incl. Shield **{meta['first_model_hp']}**"
            + (" - attacks resolve in the order listed; Concentrated Fire only limits its own weapon"
               if len(meta["weapons"]) > 1 and not no_attacks else ""))

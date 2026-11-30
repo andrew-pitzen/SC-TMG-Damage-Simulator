@@ -313,12 +313,34 @@ _STAGE_KEYS = ("attack_pool", "hits", "surged", "armour_pool", "armour_saved", "
 
 def simulate_attacks(attacks: List[tuple], defender: Defender, dfn: DefendMods | None = None,
                      n: int = N_DEFAULT, seed: int | None = None,
-                     direct_damage: int = 0) -> Dict[str, np.ndarray]:
+                     direct_damage: int = 0, nonlethal_damage: int = 0,
+                     late: List[bool] | None = None, late_direct: int = 0,
+                     nonlethal_if: List[tuple] | None = None,
+                     events: List[tuple] | None = None) -> Dict[str, np.ndarray]:
     """Several weapons fired in ONE attack (a main weapon plus Sidearm weapons).
 
     `direct_damage` is automatic damage from abilities ("deal 2 damage to an enemy unit"): no dice
-    are rolled, so no Hit, Armour or Evade, and Total damage reduction and Concentrated Fire do not
-    touch it. It is added to the unit's damage before the weapons' damage and counts towards casualties.
+    are rolled, so no Hit, Armour or Evade (and no Concentrated Fire), but Total damage reduction DOES come off
+    it, first of all. It is added to the unit's damage before the weapons' damage and counts towards casualties.
+
+    `nonlethal_damage` (e.g. ranged Psionic Storm) is dealt AFTER the attacks whose `late` flag is False (the ranged
+    phase): it stacks on the unit but kills nothing by itself, and damage dealt before it does not make it lethal.
+    Only real damage dealt after it turns it into real damage: the attacks flagged True in `late` (one flag per
+    entry of `attacks`, e.g. melee weapons) and `late_direct` (automatic damage dealt after it, e.g. melee Psionic
+    Storm). Then all damage is added up for casualties. Total damage reduction comes off direct damage first, then the weapons in
+    order, then the non-lethal damage; Concentrated Fire does not touch non-lethal damage.
+    With no `late` list nothing comes after it. `late_direct` counts as real damage and is added to `direct_damage`.
+    `nonlethal_if` = [(index in `attacks`, amount)] adds more non-lethal damage only in the runs where that attack's
+    damage landed (e.g. Plague Munitions after the Infested C-14 Rifle).
+
+    `events` also takes ("direct_roll", dice, hit, dmg) and ("nonlethal_roll", dice, hit, dmg): roll `dice` dice, each
+    showing `hit`+ is a success worth `dmg` damage dealt straight to the unit (Psionic Storm); no Armour or Evade.
+    `events` sets the ORDER everything resolves in: a list of ("attack", i), ("direct", amount), ("nonlethal", amount)
+    and ("nonlethal_if", i, amount) (non-lethal damage only in the runs where attack i's damage landed). Non-lethal
+    damage stacks on the unit but kills nothing until real damage (an attack, or direct damage) arrives AFTER it; then
+    it becomes real damage. Total damage reduction comes off in the same order. When `events` is given the older
+    `direct_damage`, `nonlethal_damage`, `late`, `late_direct` and `nonlethal_if` arguments are ignored; attacks missing
+    from `events` are resolved last.
 
     `attacks` is a list of (Weapon, AttackMods | None[, DefendMods | None]). Each weapon rolls its own pool through
     Hit, Surge, Armour and Evade. Their damage is then added together and casualties are worked
@@ -356,28 +378,93 @@ def simulate_attacks(attacks: List[tuple], defender: Defender, dfn: DefendMods |
     # once for the whole attack (used up by the first weapons' damage). CONCENTRATED FIRE (X) only
     # limits the weapon that has it: that weapon can destroy at most X models, and its excess damage
     # (including partial damage on the next model) is ignored. Other weapons are not limited.
-    direct = max(0, int(direct_damage))
-    cum = np.full(n, defender.existing_damage + direct, dtype=np.int64)
     reduction = np.full(n, dfn.total_reduction, dtype=np.int64)
-    landed = np.full(n, direct, dtype=np.int64)
-    for p in parts:
-        dmg = p["raw_damage"]
-        cut = np.minimum(dmg, reduction)
-        dmg, reduction = dmg - cut, reduction - cut
-        before = kills_for(cum)
-        after = cum + dmg
-        if p["cf"]:
-            k_after = kills_for(after)
-            capped = k_after >= before + p["cf"]
-            after = np.where(capped, spent_for(np.minimum(k_after, before + p["cf"])), after)
-        landed += after - cum
-        cum = after
+
+    def reduced(amount):
+        """Take what is left of the Total damage reduction off an amount (int or array)."""
+        nonlocal reduction
+        amount = np.broadcast_to(np.asarray(amount, dtype=np.int64), (n,))
+        cut = np.minimum(amount, reduction)
+        reduction = reduction - cut
+        return amount - cut
+
+    # The order things happen in. `events` is a list of ("attack", i) | ("direct", amount) | ("nonlethal", amount) |
+    # ("nonlethal_if", i, amount). Without it the old arguments are turned into one: direct damage, the attacks
+    # not flagged `late`, the non-lethal damage, `late_direct`, then the late attacks.
+    if events is None:
+        late = list(late or [False] * len(parts))
+        events = [("direct", max(0, int(direct_damage)))] if direct_damage else []
+        cond = {}
+        for idx, amount in nonlethal_if or []:
+            cond.setdefault(idx, []).append(amount)
+
+        def with_cond(i):
+            return [("attack", i)] + [("nonlethal_if", i, a_) for a_ in cond.get(i, [])]
+        for i in range(len(parts)):
+            if not late[i]:
+                events += with_cond(i)
+        if nonlethal_damage:
+            events.append(("nonlethal", int(nonlethal_damage)))
+        if late_direct:
+            events.append(("direct", int(late_direct)))
+        for i in range(len(parts)):
+            if late[i]:
+                events += with_cond(i)
+    seen = {ev[1] for ev in events if ev[0] == "attack"}
+    events = list(events) + [("attack", i) for i in range(len(parts)) if i not in seen]   # never drop an attack
+
+    cum = np.full(n, defender.existing_damage, dtype=np.int64)
+    pending = np.zeros(n, dtype=np.int64)      # non-lethal damage: on the unit, but no model dies from it yet
+    landed = np.zeros(n, dtype=np.int64)
+    direct_total = np.zeros(n, dtype=np.int64)
+    part_landed = [np.zeros(n, dtype=np.int64) for _ in parts]
+
+    def real_damage_arrives(dmg):
+        """Real damage turns the non-lethal damage stacked so far into real damage."""
+        nonlocal cum, pending
+        m = dmg > 0
+        cum = cum + np.where(m, pending, 0)
+        pending = np.where(m, 0, pending)
+
+    for ev in events:
+        kind = ev[0]
+        if kind == "attack":
+            p = parts[ev[1]]
+            dmg = reduced(p["raw_damage"])
+            real_damage_arrives(dmg)
+            before = kills_for(cum)
+            after = cum + dmg
+            if p["cf"]:
+                k_after = kills_for(after)
+                capped = k_after >= before + p["cf"]
+                after = np.where(capped, spent_for(np.minimum(k_after, before + p["cf"])), after)
+            part_landed[ev[1]] = after - cum
+            landed = landed + (after - cum)
+            cum = after
+        elif kind in ("direct", "direct_roll"):
+            # direct_roll = ("direct_roll", dice, hit, dmg): every die showing `hit`+ deals `dmg`, no Armour or Evade
+            amt = max(0, int(ev[1])) if kind == "direct" else rng.binomial(int(ev[1]), (7 - int(ev[2])) / 6, n) * int(ev[3])
+            d = reduced(amt)
+            real_damage_arrives(d)
+            cum = cum + d
+            landed = landed + d
+            direct_total = direct_total + d
+        else:   # non-lethal damage, always or only if an earlier attack's damage landed
+            if kind == "nonlethal_roll":   # ("nonlethal_roll", dice, hit, dmg): like direct_roll but non-lethal
+                amount = rng.binomial(int(ev[1]), (7 - int(ev[2])) / 6, n) * int(ev[3])
+            elif kind == "nonlethal":
+                amount = ev[1]
+            else:
+                amount = np.where(part_landed[ev[1]] > 0, int(ev[2]), 0)
+            nl = reduced(np.broadcast_to(np.asarray(amount, dtype=np.int64), (n,)))
+            pending = pending + nl
+            landed = landed + nl
     kills = kills_for(cum)
-    leftover = np.where(kills >= visible, 0, cum - spent_for(kills))
+    leftover = np.where(kills >= visible, 0, cum - spent_for(kills) + pending)   # + non-lethal damage still stacked
     new_damage = landed
 
     meta = dict(parts[0]["meta"])
-    meta.update({"first_model_hp": first_hp, "weapons": [p["meta"] for p in parts], "direct_damage": direct})
+    meta.update({"first_model_hp": first_hp, "weapons": [p["meta"] for p in parts], "direct_damage": int(direct_total.max()), "nonlethal_damage": int(pending.max())})
     return {**stages, "damage": new_damage, "kills": kills, "leftover": leftover, "meta": meta}
 
 

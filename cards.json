@@ -1,5 +1,62 @@
 {
-  "_readme": "Cards/abilities that modify an attack. 'phase': ranged | melee | any - the card only affects weapons / abilities of that phase (Impact counts as melee); tick weapons of both phases and each attack gets only the cards that match it. A card matching none of the ticked attacks is ignored. Effects (attacker): hit_mod, bonus_dice_per_model, bonus_dice_flat, dmg_mod, surge_bonus, set_surge_die, grant_surge_die + grant_surge_plus + grant_surge_tags, reroll_hits, precision, critical, anti_evade, pierce_x+pierce_tag. Effects (defender): armour_mod, evade_mod, grant_evade (target number), reroll_armour, tough, dodge, damage_reduction (per die), total_reduction (off total damage), attack_pool_reduction, shield_bonus, hp_bonus, ignore_surge. +1 mod = easier. Text transcribed from the official card sheets; some wording was garbled in the source (see 'note'). Unit-specific passives, upgrades and abilities now live on each unit in units.json ('options'). Each card has a 'faction' (Terran | Zerg | Protoss | Generic); the app only offers the selected faction's cards plus Generic ones. 'scope': \"first\" (default) = the card only affects the attacker's main weapon (the first gun); \"all\" = it affects every weapon (Sidearms too) and, on the defender side, Impact rolls. Total damage reduction, HP bonus and Shield bonus always apply to the whole attack. Optional 'when': {\"own_size\": N} makes a card apply only to a unit of exactly that Size (the attacker for attacker cards, the defender for defender cards). 'affects': \"opponent\" marks a debuff played by one side that changes the OTHER side's numbers: an attacker card then holds defender effects (e.g. armour_mod) and a defender card holds attacker effects (e.g. hit_mod).",
+  "_readme": "Cards/abilities that modify an attack. 'phase': ranged | melee | any - the card only affects weapons / abilities of that phase (Impact counts as ranged); tick weapons of both phases and each attack gets only the cards that match it. A card matching none of the ticked attacks is ignored. Effects (attacker): hit_mod, bonus_dice_per_model, bonus_dice_flat, dmg_mod, surge_bonus, set_surge_die, grant_surge_die + grant_surge_plus + grant_surge_tags, reroll_hits, precision, critical, anti_evade, pierce_x+pierce_tag. Effects (defender): armour_mod, evade_mod, grant_evade (target number), reroll_armour, tough, dodge, damage_reduction (per die), total_reduction (off total damage), attack_pool_reduction, shield_bonus, hp_bonus, ignore_surge. +1 mod = easier. Text transcribed from the official card sheets; some wording was garbled in the source (see 'note'). Unit-specific passives, upgrades and abilities now live on each unit in units.json ('options'). Each card has a 'faction' (Terran | Zerg | Protoss | Generic); the app only offers the selected faction's cards plus Generic ones. 'scope': \"first\" (default) = the card only affects the attacker's main weapon (the first gun); \"all\" = it affects every weapon (Sidearms too) and, on the defender side, Impact rolls. Total damage reduction, HP bonus and Shield bonus always apply to the whole attack. Optional 'when': {\"own_size\": N} makes a card apply only to a unit of exactly that Size (the attacker for attacker cards, the defender for defender cards). 'affects': \"opponent\" marks a debuff played by one side that changes the OTHER side's numbers: an attacker card then holds defender effects (e.g. armour_mod) and a defender card holds attacker effects (e.g. hit_mod). 'other_abilities': abilities of OTHER units in your army that can be added to any unit of that faction (faction, phase, dice, dmg, optional verify). Each copy is a separate group of auto-hit dice. An other_abilities entry with 'mode': 'nonlethal' or 'direct' deals a flat 'damage' per copy with no dice (non-lethal stacks but kills nothing unless real damage is also dealt); without 'mode' it is auto-hit dice ('dice', 'dmg'). Phases: movement | ranged | melee ('any' counts as ranged). 'timing': 'before'|'after' = where an ability goes among its phase's weapons (default after; direct damage defaults to before); 'end_of_phase': true = always last in its phase. 'pin': 'before'|'after'|'end' on an ability (unit abilities in units.json too) fixes its place in its phase with no arrow; without it the ability can be moved before / after the phase's weapons ('timing' = its starting place). An other_abilities / direct_damage entry with 'dice' + 'mode' (or 'nonlethal') is ROLLED: 'blast': true adds BT (units under the template) to 'dice', each die showing 'hit'+ deals 'dmg' straight to the unit (no Armour or Evade); psionic storms use this.",
+  "other_abilities": {
+    "Zerg: Ravager Corrosive Bile": {
+      "faction": "Zerg",
+      "phase": "any",
+      "dice": 5,
+      "dmg": 1,
+      "note": "Another unit's Bile: every die hits automatically. Add one copy per Bile.",
+      "pin": "after"
+    },
+    "Zerg: Defiler Blight": {
+      "faction": "Zerg",
+      "phase": "ranged",
+      "mode": "nonlethal",
+      "note": "Blast template: BT = units under it. Roll BT+3 dice; each success deals damage straight to the unit (ignores Armour and Evade). NON-LETHAL: stacks, kills nothing until real damage arrives after it. Movement phase.",
+      "timing": "after",
+      "blast": true,
+      "dice": 2,
+      "hit": 5,
+      "dmg": 1
+    },
+    "Protoss: High Templar Psionic Storm (Movement)": {
+      "faction": "Protoss",
+      "phase": "movement",
+      "mode": "nonlethal",
+      "note": "Blast template: BT = units under it. Roll BT+3 dice; each success deals damage straight to the unit (ignores Armour and Evade). NON-LETHAL: stacks, kills nothing until real damage arrives after it. Movement phase.",
+      "timing": "after",
+      "blast": true,
+      "dice": 3,
+      "hit": 5,
+      "dmg": 1
+    },
+    "Protoss: High Templar Psionic Storm (Assault)": {
+      "faction": "Protoss",
+      "phase": "melee",
+      "mode": "direct",
+      "note": "Blast template: BT = units under it. Roll BT+3 dice; each success deals damage straight to the unit (ignores Armour and Evade). Regular (lethal) damage.",
+      "blast": true,
+      "dice": 3,
+      "hit": 5,
+      "dmg": 1
+    },
+    "Terran: Firebat Incinerator Gauntlets": {
+      "faction": "Terran",
+      "phase": "ranged",
+      "dice": 5,
+      "dmg": 1,
+      "note": "Another unit's Flame Wall: every die hits automatically."
+    },
+    "Zerg: Sabotage Drone Have a Nice Day": {
+      "faction": "Terran",
+      "phase": "ranged",
+      "dice": 5,
+      "dmg": 1,
+      "note": "Another unit's Have a Nice Day: every die hits automatically. Increase to 10 hits vs Structures.",
+      "pin": "after"
+    }
+  },
   "attacker": {
     "Terran: Engineering Bay - Critical Hit (1)": {
       "faction": "Terran",
@@ -155,7 +212,10 @@
         "armour_mod": -1
       },
       "affects": "opponent",
-      "note": "DEBUFF Armour (1) on the enemy unit for melee weapons and abilities only (timing): ranged attacks are not affected."
+      "note": "DEBUFF Armour (1) on the enemy unit for melee weapons and abilities only (timing): ranged attacks are not affected.",
+      "also_reaches": [
+        "auto"
+      ]
     },
     "Protoss: Nerazim - Might of the Nerazim (Critical Hit 2)": {
       "faction": "Protoss",

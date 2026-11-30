@@ -1,11 +1,22 @@
+### 2026-11-29
+- Changed how phases are shown for weapons/abilities
+- Added the ability to re-arrange weapon order
+- Impact now locks out sidearm weapons
+- Added a section for "Other Attacker abilities" to add Psionic Storm/Plague/Bile damage to different attacks
+- Added non-lethal damage support
+- Added Psionic Storm/Gale for High Templars
+- Added Plague Munitions for Infested Troopers
+- Added Plague for Defiler
+- Added Psi Lightning for Tassadar
+- Added Incineration Gauntlets for Firebats
+- Added Stomp for Stalkers
+
 ### 2026-11-24
 - Removed the "No shooting" and "include close combat weapons" buttons
 - Moved all weapons to checkboxes similar to abilities instead of a dropdown, allowing for multiple weapons to be calculated together
 - Fixed Ravager's Potent Bile to only affect bile itself, melee weapons, and abilities used in the combat phase
 - Fixed Marine's Combat Shields to grant evades against Impact and abilities
 - Renamed Attacker/Defender cards to Attacker/Defender Buffs
-- Fixed Impact cards not applying to Impact
-- Added Infested Siege Tank and Goliath to Zerg
 
 ### 2026-11-23
 - Fixed some scope all modifiers being broken due to capitalization
